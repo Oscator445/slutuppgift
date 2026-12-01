@@ -1,0 +1,54 @@
+services:
+  client:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: klientdator
+    hostname: klientdator
+    restart: unless-stopped
+    networks:
+      backup-lan:
+        ipv4_address: 10.123.45.10
+    volumes:
+      - client-data:/home/backup/client-data
+
+  fileserver:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: filserver
+    hostname: filserver
+    restart: unless-stopped
+    networks:
+      backup-lan:
+        ipv4_address: 10.123.45.20
+    volumes:
+      - fileserver-data:/srv/company-data
+      - backup-logs:/var/log/backup
+
+  backupserver:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: backupserver
+    hostname: backupserver
+    restart: unless-stopped
+    networks:
+      backup-lan:
+        ipv4_address: 10.123.45.30
+    volumes:
+      - backup-data:/srv/backups
+
+networks:
+  backup-lan:
+    name: backup-lan
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.123.45.0/24
+
+volumes:
+  client-data:
+  fileserver-data:
+  backup-data:
+  backup-logs:
