@@ -1,211 +1,243 @@
-# Slutuppgift 3 – Automatiserat backupsystem
+# Automatiserat backupsystem
 
-Det här projektet bygger ett fungerande övningsnät med tre separata Linux-containrar i GitHub Codespaces:
+Det här projektet bygger ett litet nätverk med tre Linux-containrar: en klientdator, en filserver och en backupserver. Klienten skickar filer till filservern med `rsync` över SSH. Filservern säkerhetskopierar sedan filerna till backupservern. Säkerhetskopieringen körs automatiskt med Cron och resultatet skrivs till en loggfil.
 
-```text
-Klientdator                    Filserver                      Backupserver
-10.123.45.10  -- SSH/rsync --> 10.123.45.20 -- rsync via SSH --> 10.123.45.30
-                                  |
-                                  +-- Bash-script + Cron + loggfil
-```
+## Innehåll
 
-Klienten skickar filer till filservern. Filservern säkerhetskopierar sedan innehållet till backupservern. Alla tre noderna har fasta IP-adresser på ett eget Docker-nätverk.
+- [Nätverksöversikt](#nätverksöversikt)
+- [Förutsättningar](#förutsättningar)
+- [Starta nätverket](#starta-nätverket)
+- [Kontrollera nätverket och SSH](#kontrollera-nätverket-och-ssh)
+- [Använda nätverket](#använda-nätverket)
+- [Testa backupen](#testa-backupen)
+- [Testa återställning av en raderad fil](#testa-återställning-av-en-raderad-fil)
+- [Kontrollera Cron och loggen](#kontrollera-cron-och-loggen)
+- [Stoppa nätverket](#stoppa-nätverket)
+- [Viktigt att känna till](#viktigt-att-känna-till)
 
-## 1. Förutsättningar
+## Nätverksöversikt
 
-- Ett GitHub-konto med tillgång till GitHub Codespaces.
-- Ett nytt GitHub-repository.
-- Codespaces behöver kunna köra Docker-in-Docker. Projektets `.devcontainer/devcontainer.json` aktiverar detta med den officiella Dev Container-funktionen.
+Containrarna är anslutna till Docker-nätverket `backup-lan` och använder fasta IP-adresser.
 
-## 2. Lägg projektet i GitHub
-
-1. Hämta projektets ZIP-arkiv från där du fick det.
-2. Skapa ett nytt repository på GitHub, exempelvis `automatiserat-backupsystem`.
-3. Ladda upp ZIP-filen till repositoryt via **Add file → Upload files** och spara ändringen.
-4. Öppna **Code → Codespaces → Create codespace on main**.
-5. Öppna terminalen i Codespaces.
-6. Packa upp projektet i repositoryts rotkatalog. Om ZIP-filen heter `automatiserat-backupsystem.zip`, kör:
-
-   ```bash
-   unzip automatiserat-backupsystem.zip -d /tmp/backup-projekt
-   cp -a /tmp/backup-projekt/automatiserat-backupsystem/. .
-   rm automatiserat-backupsystem.zip
-   ```
-
-   Om `unzip` saknas kan du installera det med `sudo apt-get update && sudo apt-get install -y unzip`.
-
-7. Spara filerna i Git:
-
-   ```bash
-   git add -A
-   git commit -m "Lägg till automatiserat backupsystem"
-   git push
-   ```
-
-8. Eftersom `.devcontainer/devcontainer.json` nu finns i repositoryts rot ska Codespace byggas om: öppna kommandopaletten med **Ctrl+Shift+P**, välj **Codespaces: Rebuild Container** och vänta tills terminalen har öppnats igen.
-
-9. Kontrollera att Docker fungerar:
-
-   ```bash
-   docker --version
-   docker compose version
-   docker info
-   ```
-
-   Om dessa kommandon visar versions-/serverinformation är Docker-miljön redo.
-
-## 3. Starta nätverket
-
-Gör skripten körbara och starta installationen:
-
-```bash
-chmod +x scripts/*.sh docker/*.sh
-./scripts/bootstrap.sh
-```
-
-Skriptet bygger tre containrar, skapar kataloger, skapar två separata SSH-nyckelpar, lägger publika nycklar på rätt servrar, testar SSH, lägger in Cron-jobbet och genomför en första kopiering.
-
-Förväntade fasta adresser:
-
-| Nod | Värdnamn | IP-adress |
+| Funktion | Docker Compose-tjänst | IP-adress |
 |---|---|---|
-| Klientdator | `klientdator` | `10.123.45.10` |
-| Filserver | `filserver` | `10.123.45.20` |
+| Klientdator | `client` | `10.123.45.10` |
+| Filserver | `fileserver` | `10.123.45.20` |
 | Backupserver | `backupserver` | `10.123.45.30` |
 
-## 4. Förstå SSH-nycklarna
+### Sökvägar
 
-Projektet använder två separata nyckelpar:
+| Plats | Sökväg | Innehåll |
+|---|---|---|
+| Klientdator | `/home/backup/client-data/` | Originalfiler som klienten skickar |
+| Filserver | `/srv/company-data/` | Filer som har tagits emot från klienten |
+| Backupserver | `/srv/backups/fileserver/` | Säkerhetskopior från filservern |
+| Filserver | `/var/log/backup/backup.log` | Logg över säkerhetskopieringar |
 
-- Klientens privata nyckel finns i klientcontainern: `/home/backup/.ssh/id_ed25519`. Den publika nyckeln finns i filserverns `authorized_keys`.
-- Filserverns privata nyckel finns i filservercontainern: `/home/backup/.ssh/id_ed25519`. Den publika nyckeln finns i backupserverns `authorized_keys`.
+### Skript
 
-Privata nycklar lämnar aldrig sin respektive container. SSH-aliasen `fileserver` och `backupserver` kopplar rätt IP-adress och nyckel till varje anslutning.
+Skripten finns i projektets `scripts/`-katalog och installeras i containrarna:
 
-Testa anslutningarna separat:
+- `send-to-fileserver.sh` körs på klientdatorn och skickar klientens filer till filservern.
+- `backup-to-server.sh` körs på filservern och säkerhetskopierar filerna till backupservern.
+- `bootstrap.sh` förbereder nätverket och SSH-anslutningarna.
+- `check-network.sh` kontrollerar nätverkets anslutningar.
 
-```bash
-docker compose exec -u backup client ssh fileserver hostname
-docker compose exec -u backup fileserver ssh backupserver hostname
-```
+## Förutsättningar
 
-Det ska visas `filserver` respektive `backupserver` utan att du behöver ange lösenord.
+- Docker är installerat.
+- Docker Compose är tillgängligt med kommandot `docker compose`.
+- Projektet är klonat från GitHub eller öppnat i GitHub Codespaces.
+- Terminalen är öppen i projektets rotkatalog, där `docker-compose.yml` finns.
 
-## 5. Skicka filer från klient till filserver
+## Starta nätverket
 
-Klientens arbetskatalog är `/home/backup/client-data/`. Lägg till en testfil:
-
-```bash
-docker compose exec -u backup client bash -lc 'echo "Min första säkerhetskopia" > /home/backup/client-data/testfil.txt'
-```
-
-Kör klientens Bash-script:
-
-```bash
-docker compose exec -u backup client /usr/local/bin/send-to-fileserver.sh
-```
-
-Kontrollera att filen finns på filservern:
-
-```bash
-docker compose exec -u backup fileserver ls -l /srv/company-data/
-docker compose exec -u backup fileserver cat /srv/company-data/testfil.txt
-```
-
-## 6. Kör en säkerhetskopiering manuellt
-
-På filservern körs Bash-scriptet som skickar filerna vidare till backupservern:
-
-```bash
-docker compose exec -u backup fileserver /usr/local/bin/backup-to-server.sh
-```
-
-Kontrollera att kopian finns:
-
-```bash
-docker compose exec -u backup backupserver ls -l /srv/backups/fileserver/
-docker compose exec -u backup backupserver cat /srv/backups/fileserver/testfil.txt
-```
-
-## 7. Testa nya och ändrade filer
-
-### Ny fil
-
-```bash
-docker compose exec -u backup client bash -lc 'echo "En helt ny fil" > /home/backup/client-data/nyfil.txt'
-docker compose exec -u backup client /usr/local/bin/send-to-fileserver.sh
-docker compose exec -u backup fileserver /usr/local/bin/backup-to-server.sh
-docker compose exec -u backup backupserver cat /srv/backups/fileserver/nyfil.txt
-```
-
-Texten `En helt ny fil` ska visas.
-
-### Ändrad fil
-
-Ändra en fil som redan har säkerhetskopierats:
-
-```bash
-docker compose exec -u backup client bash -lc 'echo "Version 2 – filen har ändrats" > /home/backup/client-data/testfil.txt'
-docker compose exec -u backup client /usr/local/bin/send-to-fileserver.sh
-docker compose exec -u backup fileserver /usr/local/bin/backup-to-server.sh
-docker compose exec -u backup backupserver cat /srv/backups/fileserver/testfil.txt
-```
-
-Backupservern ska nu visa den nya texten. Den här lösningen uppdaterar den senaste kopian; den sparar inte automatiskt flera historiska versioner av ändrade filer.
-
-## 8. Testa återställning av en borttagen fil
-
-Det här testet visar varför backup-scriptet på filservern **inte** använder rsync-flaggan `--delete`.
-
-1. Kontrollera först att filen finns på backupservern:
+1. Bygg avbildningarna och starta containrarna:
 
    ```bash
-   docker compose exec -u backup backupserver ls -l /srv/backups/fileserver/testfil.txt
+   docker compose up -d --build
    ```
 
-2. Ta bort originalet på klienten och spegla borttagningen till filservern:
+2. Kör projektets bootstrap-skript för att förbereda anslutningarna och startinställningarna:
 
    ```bash
-   docker compose exec -u backup client rm /home/backup/client-data/testfil.txt
+   bash scripts/bootstrap.sh
+   ```
+
+3. Kontrollera att containrarna körs:
+
+   ```bash
+   docker compose ps
+   ```
+
+Om en container inte är igång, kontrollera dess loggar med exempelvis:
+
+```bash
+docker compose logs fileserver
+```
+
+Byt `fileserver` mot `client` eller `backupserver` för att se loggar från de andra tjänsterna.
+
+## Kontrollera nätverket och SSH
+
+Kör nätverkskontrollen:
+
+```bash
+bash scripts/check-network.sh
+```
+
+Testa därefter SSH-anslutningarna som användaren `backup`:
+
+```bash
+docker compose exec -u backup client ssh -o BatchMode=yes fileserver 'echo SSH CLIENT -> FILESERVER OK'
+```
+
+```bash
+docker compose exec -u backup fileserver ssh -o BatchMode=yes backupserver 'echo SSH FILESERVER -> BACKUPSERVER OK'
+```
+
+Om anslutningarna fungerar visas respektive `OK`-meddelande. SSH-nycklar används så att överföringarna kan göras utan att skriva lösenord manuellt.
+
+## Använda nätverket
+
+### 1. Lägg en fil på klientdatorn
+
+Exempel på hur en testfil skapas i klientens källkatalog:
+
+```bash
+docker compose exec -u backup client bash -c 'echo "Min första testfil" > /home/backup/client-data/testfil.txt'
+```
+
+### 2. Skicka klientens filer till filservern
+
+Kör överföringsskriptet som användaren `backup`:
+
+```bash
+docker compose exec -u backup client /usr/local/bin/send-to-fileserver.sh
+```
+
+Kontrollera att filen kom fram:
+
+```bash
+docker compose exec fileserver ls -l /srv/company-data/
+```
+
+### 3. Säkerhetskopiera filservern till backupservern
+
+Kör backupskriptet på filservern:
+
+```bash
+docker compose exec -u backup fileserver /usr/local/bin/backup-to-server.sh
+```
+
+Kontrollera innehållet på backupservern:
+
+```bash
+docker compose exec backupserver find /srv/backups/fileserver -type f
+```
+
+## Testa backupen
+
+Följande tester kan användas för att visa att filöverföring och säkerhetskopiering fungerar.
+
+### Test A – Ny fil
+
+Skapa en ny fil på klienten:
+
+```bash
+docker compose exec -u backup client bash -c 'echo "Test av ny fil - backup fungerar" > /home/backup/client-data/ny-testfil.txt'
+```
+
+Skicka filerna till filservern och kör sedan backupen:
+
+```bash
+docker compose exec -u backup client /usr/local/bin/send-to-fileserver.sh
+docker compose exec -u backup fileserver /usr/local/bin/backup-to-server.sh
+```
+
+Kontrollera att filen finns på backupservern:
+
+```bash
+docker compose exec backupserver ls -l /srv/backups/fileserver/ny-testfil.txt
+```
+
+### Test B – Ändrad fil
+
+Lägg till en rad i en befintlig fil på klienten:
+
+```bash
+docker compose exec -u backup client bash -c 'echo "Ändringstest" >> /home/backup/client-data/rapport.txt'
+```
+
+Kör överföring och backup:
+
+```bash
+docker compose exec -u backup client /usr/local/bin/send-to-fileserver.sh
+docker compose exec -u backup fileserver /usr/local/bin/backup-to-server.sh
+```
+
+Läs filen från backupservern och kontrollera att den nya raden finns med:
+
+```bash
+docker compose exec backupserver cat /srv/backups/fileserver/rapport.txt
+```
+
+## Testa återställning av en raderad fil
+
+Det här testet visar att en fil som försvinner från klienten fortfarande kan finnas kvar i backupen och återställas.
+
+1. Skapa en särskild testfil på klienten:
+
+   ```bash
+   docker compose exec -u backup client bash -c 'echo "Detta är en återställningstestfil" > /home/backup/client-data/restore-test.txt'
+   ```
+
+2. Skicka filen till filservern och säkerhetskopiera den:
+
+   ```bash
+   docker compose exec -u backup client /usr/local/bin/send-to-fileserver.sh
+   docker compose exec -u backup fileserver /usr/local/bin/backup-to-server.sh
+   ```
+
+3. Ta bort testfilen från klienten och kör klientöverföringen igen. Då tas filen även bort från filservern eftersom klientöverföringen speglar källkatalogen:
+
+   ```bash
+   docker compose exec -u backup client rm /home/backup/client-data/restore-test.txt
    docker compose exec -u backup client /usr/local/bin/send-to-fileserver.sh
    ```
-
-3. Kontrollera att originalet nu saknas på filservern:
-
-   ```bash
-   docker compose exec -u backup fileserver ls -l /srv/company-data/testfil.txt
-   ```
-
-   Kommandot ska rapportera att filen inte finns.
 
 4. Kontrollera att filen fortfarande finns på backupservern:
 
    ```bash
-   docker compose exec -u backup backupserver ls -l /srv/backups/fileserver/testfil.txt
+   docker compose exec backupserver find /srv/backups -name restore-test.txt
    ```
 
 5. Återställ filen från backupservern till filservern:
 
    ```bash
-   docker compose exec -u backup fileserver rsync --archive --verbose -e ssh backupserver:/srv/backups/fileserver/testfil.txt /srv/company-data/
+   docker compose exec -u backup fileserver rsync -av backupserver:/srv/backups/fileserver/restore-test.txt /srv/company-data/
    ```
 
-6. Verifiera återställningen:
+6. Kontrollera filens innehåll:
 
    ```bash
-   docker compose exec -u backup fileserver cat /srv/company-data/testfil.txt
+   docker compose exec fileserver cat /srv/company-data/restore-test.txt
    ```
 
-   Filens innehåll ska visas igen.
+   Förväntat innehåll:
 
-## 9. Kontrollera Cron och loggfilen
+   ```text
+   Detta är en återställningstestfil
+   ```
 
-Bootstrap-skriptet skapar ett Cron-jobb som kör säkerhetskopieringen var femte minut. Det täta intervallet är valt för att du enkelt ska kunna demonstrera funktionen i skolan.
+## Kontrollera Cron och loggen
 
-Visa backup-användarens Cron-schema:
+Backupskriptet är schemalagt att köras var femte minut av användaren `backup` på filservern.
+
+Visa Cron-inställningen:
 
 ```bash
-docker compose exec -u backup fileserver crontab -l
+docker compose exec -u root fileserver crontab -u backup -l
 ```
 
 Förväntad rad:
@@ -214,134 +246,74 @@ Förväntad rad:
 */5 * * * * /usr/local/bin/backup-to-server.sh
 ```
 
-Visa loggfilen:
+Visa hela loggen:
 
 ```bash
-docker compose exec -u backup fileserver cat /var/log/backup/backup.log
+docker compose exec fileserver cat /var/log/backup/backup.log
 ```
 
-Varje körning skriver datum, klockslag, start och resultat. Vänta minst fem minuter och kontrollera att en ny körning har lagts till. Du kan även följa loggen:
+Visa bara de senaste raderna:
 
 ```bash
-docker compose exec -u backup fileserver tail -f /var/log/backup/backup.log
+docker compose exec fileserver tail -n 30 /var/log/backup/backup.log
 ```
 
-Avsluta `tail -f` med **Ctrl+C**.
+En lyckad körning avslutas med en rad som innehåller:
 
-För ett verkligt produktionsschema kan Cron-raden ändras till `0 2 * * *` för körning varje natt kl. 02.00. För skolans demonstration rekommenderas femminutersintervallet.
-
-## 10. Kontrollkommandon
-
-Visa alla containrar:
-
-```bash
-docker compose ps
+```text
+RESULTAT: LYCKAD säkerhetskopiering.
 ```
 
-Kontrollera nätverksadresser och SSH:
+Om en körning misslyckas står det `MISSLYCKAD` i loggen. Kontrollera då SSH-anslutningen, filrättigheterna och att alla containrar körs.
 
-```bash
-./scripts/check-network.sh
-```
+## Stoppa nätverket
 
-Visa nätverkets IP-konfiguration:
-
-```bash
-docker network inspect backup-lan
-```
-
-Visa loggar från en container:
-
-```bash
-docker compose logs fileserver
-docker compose logs backupserver
-```
-
-## 11. Starta om och stänga ned
-
-Starta containrarna igen:
-
-```bash
-docker compose start
-```
-
-Stoppa containrarna utan att radera data:
+Stoppa containrarna utan att ta bort dem:
 
 ```bash
 docker compose stop
 ```
 
-Stäng ned och ta bort containrar/nätverk men behåll de namngivna datavolymerna:
+Starta dem igen:
 
 ```bash
-docker compose down
+docker compose start
 ```
 
-**Viktigt:** `docker compose down -v` raderar även volymerna med klientdata, filserverdata, backupdata och loggar. Använd inte `-v` när du vill behålla dina testresultat.
-
-## 12. Vanliga fel
-
-**`docker: command not found` eller Docker daemon svarar inte**
-
-Kontrollera att `.devcontainer/devcontainer.json` ligger i repositoryts rot och bygg om Codespace via **Codespaces: Rebuild Container**. Kör sedan `docker info` igen.
-
-**SSH frågar efter lösenord eller ger `Permission denied (publickey)`**
-
-Kör om `./scripts/bootstrap.sh`. Kontrollera därefter att nycklarna finns och att behörigheterna är rätt:
+För att visa status:
 
 ```bash
-docker compose exec -u backup client ls -la /home/backup/.ssh
-docker compose exec -u backup fileserver ls -la /home/backup/.ssh
-docker compose exec -u backup backupserver ls -la /home/backup/.ssh
+docker compose ps
 ```
 
-**`rsync: command not found`**
+## Viktigt att känna till
 
-Bygg om bilderna och starta om:
+- Kör överförings- och backupskripten som användaren `backup`, inte som `root`. SSH-nycklarna är konfigurerade för användaren `backup`.
+- Klientens överföringsskript använder `rsync --delete`. Filservern speglar därför klientens källkatalog; filer som tas bort från klienten tas också bort från filservern vid nästa överföring.
+- Backupskriptet till backupservern använder inte `--delete`. Filer som tas bort från filservern tas därför inte automatiskt bort från backupservern.
+- Backupen är inte versionshanterad. En ändrad fil ersätter den tidigare kopian på backupservern. För att kunna återställa flera äldre versioner behöver systemet kompletteras med versionshantering eller tidsstämplade kopior.
+- Efter att en fil har återställts till filservern kan nästa klientöverföring ta bort den igen om filen fortfarande saknas på klienten. För en permanent återställning behöver filen även läggas tillbaka i klientens källkatalog eller hanteras så att den inte tas bort av speglingen.
+- En backup som bara finns i samma Docker-miljö skyddar inte mot alla typer av fel på värddatorn. En separat kopia på annan fysisk lagring eller annan plats ger bättre skydd.
 
-```bash
-docker compose build --no-cache
-docker compose up -d
-./scripts/bootstrap.sh
+## Projektfiler
+
+Viktiga filer i projektet:
+
+```text
+.
+├── .devcontainer/
+├── docker/
+│   └── start-services.sh
+├── scripts/
+│   ├── bootstrap.sh
+│   ├── check-network.sh
+│   ├── send-to-fileserver.sh
+│   └── backup-to-server.sh
+├── Dockerfile
+├── docker-compose.yml
+└── README.md
 ```
 
-**En tidigare SSH-nyckel verkar ha ändrats**
+---
 
-Om du har återskapat en server men behållit klientens kända värdnycklar kan du ta bort den gamla posten och ansluta igen:
-
-```bash
-docker compose exec -u backup client ssh-keygen -R 10.123.45.20
-docker compose exec -u backup fileserver ssh-keygen -R 10.123.45.30
-```
-
-Kör sedan SSH-testen i avsnitt 4.
-
-**Cron kör inte**
-
-Kontrollera att Cron-processen finns och att schemat är installerat:
-
-```bash
-docker compose exec fileserver pgrep -a cron
-docker compose exec -u backup fileserver crontab -l
-```
-
-## 13. Säkerhetsmässiga avgränsningar
-
-Detta är en skol- och demonstrationsmiljö, inte en färdig produktionslösning. Den använder ett internt Docker-nät och publicerar inga SSH-portar mot internet. Lösenordsinloggning via SSH är avstängd och anslutningarna använder nycklar.
-
-Backupservern innehåller den senaste säkerhetskopian av filer som fortfarande finns på filservern samt filer som tidigare funnits där men senare raderats. När en befintlig fil ändras skrivs den tidigare kopian över. För produktionsbruk bör man även planera versionshantering/ögonblicksbilder, offsite-kopia, övervakning av misslyckade jobb och återkommande återläsningstester.
-
-## 14. Koppling till uppgiftens krav
-
-| Krav i uppgiften | Var det visas |
-|---|---|
-| En eller flera klienter, filserver och backupserver | Tre separata Docker-containrar |
-| Fasta IP-adresser | `docker-compose.yml`, nät `10.123.45.0/24` |
-| SSH-anslutningar | SSH mellan klient–filserver och filserver–backupserver |
-| Säkerhetskopiering med rsync | `scripts/send-to-fileserver.sh` och `scripts/backup-to-server.sh` |
-| Eget Bash-script | De två skripten ovan samt `scripts/bootstrap.sh` |
-| SSH-nycklar | Skapas och installeras av `scripts/bootstrap.sh` |
-| Schemaläggning med Cron | Cron-jobb på filservern, var femte minut |
-| Loggfil med genomförd backup | `/var/log/backup/backup.log` på filservern |
-| Test av nya och ändrade filer | Avsnitt 7 |
-| Återställa borttagna filer | Avsnitt 8 |
+Projektet är byggt för att demonstrera filöverföring, automatiserad säkerhetskopiering, loggning och återställning med Docker, Linux, SSH, rsync, Bash och Cron.
