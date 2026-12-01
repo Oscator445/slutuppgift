@@ -1,6 +1,6 @@
 # Automatiserat backupsystem
 
-Det här projektet bygger ett litet nätverk med tre Linux-containrar: en klientdator, en filserver och en backupserver. Klienten skickar filer till filservern med `rsync` över SSH. Filservern säkerhetskopierar sedan filerna till backupservern. Säkerhetskopieringen körs automatiskt med Cron och resultatet skrivs till en loggfil.
+Det här projektet bygger ett nätverk med tre Linux-containrar: en klientdator, en filserver och en backupserver. Klienten skickar filer till filservern med `rsync` över SSH. Filservern säkerhetskopierar sedan filerna till backupservern. Säkerhetskopieringen körs automatiskt med Cron och resultatet skrivs till en loggfil.
 
 ## Innehåll
 
