@@ -15,6 +15,7 @@ RUN apt-get update \
         util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && (id backup >/dev/null 2>&1 || useradd --create-home --shell /bin/bash backup) \
+    && usermod --home /home/backup --shell /bin/bash backup \
     && mkdir -p /home/backup \
     && echo 'backup:This-is-a-lab-only-password' | chpasswd \
     && mkdir -p /run/sshd /srv/company-data /srv/backups /var/log/backup \

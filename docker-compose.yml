@@ -1,3 +1,4 @@
+
 services:
   client:
     build:
@@ -11,6 +12,7 @@ services:
         ipv4_address: 10.123.45.10
     volumes:
       - client-data:/home/backup/client-data
+      - client-ssh:/home/backup/.ssh
 
   fileserver:
     build:
@@ -25,6 +27,7 @@ services:
     volumes:
       - fileserver-data:/srv/company-data
       - backup-logs:/var/log/backup
+      - fileserver-ssh:/home/backup/.ssh
 
   backupserver:
     build:
@@ -38,6 +41,7 @@ services:
         ipv4_address: 10.123.45.30
     volumes:
       - backup-data:/srv/backups
+      - backupserver-ssh:/home/backup/.ssh
 
 networks:
   backup-lan:
@@ -52,3 +56,6 @@ volumes:
   fileserver-data:
   backup-data:
   backup-logs:
+  client-ssh:
+  fileserver-ssh:
+  backupserver-ssh:
